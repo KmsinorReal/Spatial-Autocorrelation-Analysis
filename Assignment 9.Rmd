@@ -1,8 +1,4 @@
 ---
-title: "Assignment 9"
-author: "Keaton Sinor"
-date: "2026-11-17"
-output: html_document
 ---
 
 ```{r setup, include=FALSE}
@@ -223,7 +219,3 @@ nc_counties_proj |>
   tm_polygons("gi")
 ```
 
-1.  It took me around one hour.
-2.  I got stuck at the beginning because I forgot to change the year when downloading the chapel hill crime data, I just had to look at it for a long time to figure out what was wrong.
-3.  No
-4.  I am curious to know how applicable these statistics are in professional or public health settings. Do they hold a lot of weight/value?
