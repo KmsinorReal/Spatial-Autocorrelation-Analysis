@@ -1,0 +1,229 @@
+---
+title: "Assignment 9"
+author: "Keaton Sinor"
+date: "2026-11-17"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(tidyverse)
+library(sf)
+library(arcpullr)
+library(tmap)
+library(sfdep)
+library(spdep)
+```
+
+```{r}
+# website to Chapel Hill crime layer
+url = "https://services2.arcgis.com/7KRXAKALbBGlCW77/arcgis/rest/services/Recoded_Incidents_New/FeatureServer/0"
+
+# download the crime data and pull this year's data
+crime <- get_spatial_layer(url, where="Date_of_Occurrence > '2026-01-01'")
+
+# reproject to North Carolina State Plane meters
+crime_proj <- st_transform(crime, "EPSG:32119")
+
+```
+
+```{r}
+
+# website to Chapel Hill boundary
+ch_url <- "https://gis-portal.townofchapelhill.org/server/rest/services/OpenData/Corporate_Limits/MapServer/0"
+
+# download the Chapel Hill polygon layer
+chapel.hill <- get_spatial_layer(ch_url)
+
+# reproject to North Carolina State Plane meters
+chapel.hill_proj <- st_transform(chapel.hill, "EPSG:32119")
+
+```
+
+```{r}
+crime_proj <- crime_proj |>
+  mutate(x = st_coordinates(geoms)[,1],
+         y = st_coordinates(geoms)[,2]) |>
+  drop_na(x,y)
+```
+
+```{r}
+crime_proj |>
+  tm_shape() +
+  tm_dots() +
+  tm_basemap() +
+  tm_grid(crs=32119)
+```
+
+```{r}
+# calculate distance from every point to every other point
+d<-units::drop_units(st_distance(crime_proj, crime_proj))
+
+# remove diagonals by setting them to NA
+diag(d) <- NA
+
+# use apply to get nearest distances to each point
+d3<-apply(d, 2, min, na.rm=TRUE)
+
+# count the number of rows
+num <- count(as.data.frame(crime_proj))
+
+# get the sum of distances
+sum.dist <- sum(d3)
+
+# calculated the observed mean nearest neighborhood distance
+observed.mean.dist <- sum.dist / num
+
+# calculate the area
+area <- units::drop_units(st_area(chapel.hill_proj))
+
+# calculate the expected mean distance
+expected.mean.dist <- 0.5 * sqrt(area/num)
+
+# calculate the average nearest neighbor ratio
+ANN <- observed.mean.dist / expected.mean.dist
+
+# report the ANN ratio
+ANN
+```
+
+- The ANN ratio value was 0.446
+
+- Since the ratio was less than 1 it indicates that the crime locations are clustered near each other.
+
+- This does match the map we have above which indicates a large number of crime locations in the same area
+
+```{r}
+crime_age <- crime_proj |>
+  filter(!is.na(Victim_Age)) |>
+  mutate(age = as.integer(Victim_Age))
+
+# map the crime points with a grid and basemap
+tm_shape(chapel.hill_proj) +
+  tm_polygons() +
+  tm_shape(crime_age) +
+  tm_dots("age") +
+  tm_basemap() +
+  tm_grid(crs=32119)
+```
+
+```{r}
+# calculate the Moran's I!
+# create the neighborhoods and weights
+# We're going to use the 10 closest neighbors (k=10)
+# and use binary (0/1) weights (style="B")
+crime_age$nbhds <- knn2nb(knearneigh(crime_age, k=10))
+crime_age$wts <- st_weights(crime_age$nbhds,style="B")
+
+# calculate the global moran's I statistic
+moran <- global_moran_perm(crime_age$age, crime_age$nbhds, crime_age$wts)
+moran
+```
+
+- The result of Moran's I is significant because the p-value=2.2e-16\<0.05, therefore we reject the null hypothesis that states no spatial autocorrelation.
+
+- The data is slightly more clustered because Moran's I is positive.\
+
+```{r}
+
+# now let's make a hot-spot map!
+
+# define the neighborhoods and covert to a list
+nc_binary <- nb2listw(crime_age$nbhds, style="B")
+
+# run the local G test, and store the result in gi for each observation
+crime_age$gi <- localG(crime_age$age, nc_binary)
+```
+
+```{r}
+# map the crime points with a grid and basemap
+tm_shape(chapel.hill_proj) +
+  tm_polygons() +
+  tm_shape(crime_age) +
+  tm_dots("gi") +
+  tm_basemap() +
+  tm_grid(crs=32119)
+```
+
+```{r}
+nc_counties <- read_sf("https://drive.google.com/uc?export=download&id=1Ks38Gmdlp58GBhOgb6FBmx8tIAfu0QDw")
+
+# since we're using distance - we need to use projection!
+nc_counties_proj <- st_transform(nc_counties, "EPSG:32119")
+
+```
+
+```{r}
+# define the neighborhoods using the queen's rank
+nc_counties_proj$nbhds <- st_contiguity(nc_counties_proj, queen=TRUE)
+
+# define the weights
+nc_counties_proj$wts <- st_weights(nc_counties_proj$nbhds, style="W")
+
+moran <- global_moran_perm(nc_counties_proj$popE,
+                           nc_counties_proj$nbhds,
+                           nc_counties_proj$wts)
+moran
+```
+
+- p-value=0.02\<0.05, the statistic is significant because it is less than the alpha level 0.05.
+
+- Yes, the population of counties are slightly clustered in North Carolina because the Moran's I statistic is positive.
+
+```{r}
+# define the neighborhoods and covert to a list
+nc_binary <- nb2listw(nc_counties_proj$nbhds, style="B")
+
+# run the local G test, and store the result in gi for each observation
+nc_counties_proj$gi <- localG(nc_counties_proj$popE, nc_binary)
+```
+
+```{r}
+nc_counties_proj |>
+  tm_shape() +
+  tm_polygons("gi")
+```
+
+## Part 6: Challenge Problem
+
+```{r}
+# create new variable
+
+pct_blackmalealone <- ((nc_counties_proj$black.aloneM / nc_counties_proj$popE) * 100)
+```
+
+```{r}
+# define the neighborhoods using the queen's rank
+nc_counties_proj$nbhds <- st_contiguity(nc_counties_proj, queen=TRUE)
+
+# define the weights
+nc_counties_proj$wts <- st_weights(nc_counties_proj$nbhds, style="W")
+
+moran <- global_moran_perm(pct_blackmalealone,
+                           nc_counties_proj$nbhds,
+                           nc_counties_proj$wts)
+moran
+```
+
+```{r}
+# define the neighborhoods and covert to a list
+nc_binary <- nb2listw(nc_counties_proj$nbhds, style="B")
+
+# run the local G test, and store the result in gi for each observation
+nc_counties_proj$gi <- localG(pct_blackmalealone, nc_binary)
+```
+
+```{r}
+nc_counties_proj |>
+  tm_shape() +
+  tm_title("Hot Spot Analysis of Percentage of Black \nMales That Live Alone in NC") +
+  tm_polygons("gi")
+```
+
+1.  It took me around one hour.
+2.  I got stuck at the beginning because I forgot to change the year when downloading the chapel hill crime data, I just had to look at it for a long time to figure out what was wrong.
+3.  No
+4.  I am curious to know how applicable these statistics are in professional or public health settings. Do they hold a lot of weight/value?
